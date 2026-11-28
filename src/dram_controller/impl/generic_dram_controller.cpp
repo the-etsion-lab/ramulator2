@@ -123,6 +123,7 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
     std::vector<bool> m_ref_forced;
     bool m_ref_arrival_stats = false;
     uint64_t s_arr_ref_opp_n = 0, s_arr_ref_opp_wait = 0, s_arr_ref_forced_n = 0, s_arr_ref_forced_wait = 0, s_arr_ref_queued_n = 0;
+    uint64_t s_ref_sibling_overlap = 0;   // WI-030 A2: REFab issued while another rank of the channel has a REFab in progress
     uint64_t s_bound_picks = 0, s_bound_data_held = 0;
     bool m_idle_gap_stats = false;
     std::vector<Clk_t> m_rank_last_cmd;
@@ -533,6 +534,7 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
       register_stat(s_arr_ref_forced_n).name("refresh_accepted_arrivals_during_forced_refab_{}", m_channel_id);
       register_stat(s_arr_ref_forced_wait).name("refresh_accepted_arrivals_wait_sum_forced_{}", m_channel_id);
       register_stat(s_arr_ref_queued_n).name("refresh_accepted_arrivals_while_refab_queued_{}", m_channel_id);
+      register_stat(s_ref_sibling_overlap, false).name("refab_sibling_overlap_{}", m_channel_id);   // WI-030 A2 (whole run)
     }
     // at REFab issue the REFab itself is still the priority-buffer head: exclude it
     bool rank_has_requests_except_head(int rank) {
@@ -619,6 +621,8 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
               throw std::runtime_error("WI-030 invariant: two REFab of a rank closer than nRFC1");
             m_last_refab_issue[rk] = m_clk; m_ref_busy_until[rk] = m_clk + m_dram->m_timing_vals("nRFC1"); m_ref_queued[rk]--;
             m_ref_forced[rk] = req_it->refab_forced;   // WI-030 A1 (stats only)
+            for (size_t o = 0; o < m_ref_busy_until.size(); o++)   // WI-030 A2 (stats only): a sibling REFab still in progress?
+              if ((int)o != rk && m_clk < m_ref_busy_until[o]) { s_ref_sibling_overlap++; break; }
             m_refresh->refab_issued(rk, m_clk, !rank_has_requests_except_head(rk));
           }
         }

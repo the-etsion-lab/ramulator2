@@ -53,15 +53,19 @@ class AllBankRefresh : public IRefreshManager, public Implementation {
     bool m_use_idle = false;
     std::vector<Clk_t> m_last_busy;
     std::vector<uint64_t> s_idle_at_send_sum, s_idle_at_send_max, s_idle_violations;
+    // WI-030 A2: urgent window (0 = off, the ca06b82 path)
+    int m_urgent_window = 0;
+    std::vector<uint64_t> s_urgent;
+    bool is_urgent(int r) { return m_out[r] == kMaxOutstanding && m_next_rank[r] - m_clk <= m_urgent_window; }
 
-    void send_refab(int r, bool forced) {   // postpone mode: send the oldest outstanding obligation of rank r
+    void send_refab(int r, bool forced, bool urgent = false) {   // postpone mode: send the oldest outstanding obligation of rank r
       bool zero = !m_ctrl->rank_has_requests(r);   // before the REFab itself is enqueued
       std::vector<int> addr_vec(m_dram_org_levels, -1);
       addr_vec[0] = m_ctrl->m_channel_id;
       addr_vec[1] = r;
       Request req(addr_vec, m_ref_req_id);
       req.refab_forced = forced;   // WI-030 A1 (stats only)
-      if (!forced) {   // WI-030 A1: idle duration at send
+      if (!forced && !urgent) {   // WI-030 A1: idle duration at send (opportunistic only; A2 urgent ignores the threshold)
         Clk_t idle = m_use_idle ? m_clk - m_last_busy[r] : 0;
         if (m_use_idle && idle < m_idle_T[m_out[r] - 1]) { s_idle_violations[r]++; throw std::runtime_error("WI-030 A1: opportunistic REFab below the idle threshold"); }
         s_idle_at_send_sum[r] += idle; s_idle_at_send_max[r] = std::max<uint64_t>(s_idle_at_send_max[r], idle);
@@ -69,7 +73,8 @@ class AllBankRefresh : public IRefreshManager, public Implementation {
       if (!m_ctrl->priority_send(req)) throw std::runtime_error("Failed to send refresh!");
       s_refab_sent[r]++; s_zero_req_send[r] += zero;
       m_sent[r].push_back({m_accruals[r].front(), m_clk, forced}); m_accruals[r].pop_front();
-      m_out[r]--; s_sent_n[r]++; (forced ? s_forced : s_opp)[r]++;
+      m_out[r]--; s_sent_n[r]++;
+      if (forced) s_forced[r]++; else if (urgent) s_urgent[r]++; else s_opp[r]++;   // A2: urgent counted on its own
       if (m_out[r] < 0) throw std::runtime_error("WI-030 invariant: outstanding obligations < 0");
     }
 
@@ -87,6 +92,10 @@ class AllBankRefresh : public IRefreshManager, public Implementation {
       if (m_idle_T.size() != kMaxOutstanding) throw ConfigurationError("postpone_idle_threshold needs {} values", kMaxOutstanding);
       for (int t : m_idle_T) { if (t < 0) throw ConfigurationError("postpone_idle_threshold values must be >= 0"); m_use_idle |= t > 0; }
       if (m_use_idle && !m_postpone) throw ConfigurationError("postpone_idle_threshold > 0 requires postpone: true");
+      m_urgent_window = param<int>("postpone_urgent_window")
+        .desc("WI-030 A2: a rank owing 4 whose 5th accrues within this many cycles refreshes as soon as no sibling refreshes").default_val(0);
+      if (m_urgent_window < 0) throw ConfigurationError("postpone_urgent_window must be >= 0");
+      if (m_urgent_window > 0 && !m_postpone) throw ConfigurationError("postpone_urgent_window > 0 requires postpone: true");
       if (m_postpone && s != "rank") throw ConfigurationError("AllBank postpone: true requires stagger: rank (got {})", s);
     };
 
@@ -116,6 +125,7 @@ class AllBankRefresh : public IRefreshManager, public Implementation {
           m_out.assign(R, 0); m_accruals.resize(R); m_sent.resize(R);
           for (auto* v : {&s_accrued, &s_sent_n, &s_issued, &s_forced, &s_opp, &s_zero_req_issue, &s_zero_req_send}) v->assign(R, 0);
           m_last_busy.assign(R, 0); s_idle_at_send_sum.assign(R, 0); s_idle_at_send_max.assign(R, 0); s_idle_violations.assign(R, 0);
+          s_urgent.assign(R, 0);
           m_ctrl->enable_refresh_arrival_stats();   // WI-030 A1
           s_out_ticks.assign(R, std::vector<uint64_t>(kMaxOutstanding + 1, 0));
           for (int r = 0; r < R; r++) {
@@ -130,6 +140,7 @@ class AllBankRefresh : public IRefreshManager, public Implementation {
               register_stat(s_out_ticks[r][k]).name("postpone_outstanding_{}_ticks_ch{}_rank{}", k, c, r);
             register_stat(s_idle_at_send_sum[r], false).name("postpone_idle_at_send_sum_ch{}_rank{}", c, r);   // WI-030 A1 (opportunistic)
             register_stat(s_idle_at_send_max[r], false).name("postpone_idle_at_send_max_ch{}_rank{}", c, r);
+            if (m_urgent_window > 0) register_stat(s_urgent[r], false).name("postpone_refab_urgent_ch{}_rank{}", c, r);   // WI-030 A2
           }
           register_stat(s_delay_n).name("postpone_refab_issued_post_warmup_ch{}", c);
           register_stat(s_delay_send_sum).name("postpone_delay_accrual_to_send_sum_ch{}", c);
@@ -188,9 +199,16 @@ class AllBankRefresh : public IRefreshManager, public Implementation {
         }
         bool busy = false;   // one refreshing rank per channel (unless forced)
         for (int r = 0; r < m_num_ranks && !busy; r++) busy = m_ctrl->rank_refresh_busy(r);
-        if (!busy) {
+        int urgent_r = -1;   // WI-030 A2: the urgent rank with the earliest next accrual (tie: lower id)
+        if (m_urgent_window > 0)
+          for (int r = 0; r < m_num_ranks; r++)
+            if (is_urgent(r) && (urgent_r < 0 || m_next_rank[r] < m_next_rank[urgent_r])) urgent_r = r;
+        if (!busy && urgent_r >= 0) {   // urgent: ignore traffic and the idle threshold
+          send_refab(urgent_r, false, true);
+        } else if (!busy) {
           for (int r = 0; r < m_num_ranks; r++) {   // opportunistic: at most one REFab per channel per tick
             if (m_out[r] == 0) continue;
+            if (urgent_r >= 0 && urgent_r != r) break;   // A2: no opportunistic REFab while a sibling is urgent (unreachable: urgent sends first)
             // idle now AND idle for >= T cycles (T = 0: idle now, the dee2673 rule)
             bool idle_ok = m_use_idle ? (!(mask & (1u << r)) && m_clk - m_last_busy[r] >= m_idle_T[m_out[r] - 1])
                                       : !m_ctrl->rank_has_requests(r);
