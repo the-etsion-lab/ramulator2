@@ -200,6 +200,7 @@ bool SimpleO3LLC::send(Request req) {
     if ((mshr_it == m_mshrs.end()) && (m_mshrs.size() == m_num_mshrs)) {
       DEBUG_LOG(DSIMPLEO3LLC, m_logger,  "No MSHR entry available.", m_clk);
       s_llc_mshr_unavailable++;
+      if (req.source_id >= 0 && req.source_id < (int)s_mshr_unavail_core.size()) s_mshr_unavail_core[req.source_id]++;   // WI-032
 
 
 //      printf("LLC: No MSHR entry available. clk=%lu\n", m_clk);

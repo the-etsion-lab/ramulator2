@@ -29,6 +29,7 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
     int m_llc_linesize_bytes = 64;             // WI-010
 
     int m_num_cores = -1;
+    bool m_tick_round_robin = false;   // WI-032 (B15): rotate the first core ticked every cycle
     std::vector<SimpleO3Core*> m_cores;
     SimpleO3LLC* m_llc;
     CoWsCache* m_cows_cache;
@@ -58,6 +59,12 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
       int llc_associativity     = param<int>("llc_associativity").desc("LLC set associativity.").default_val(8);
       int llc_capacity_per_core = parse_capacity_str(param<std::string>("llc_capacity_per_core").desc("LLC capacity per core.").default_val("2MB"));
       int llc_num_mshr_per_core = param<int>("llc_num_mshr_per_core").desc("Number of LLC MSHR entries per core.").default_val(16);
+      {   // WI-032 (B15): core tick order. `fixed` = cores 0..N-1 every cycle (stock; core 0 wins a freed shared LLC MSHR first)
+        std::string o = param<std::string>("core_tick_order").desc("WI-032: fixed (stock) | round_robin").default_val("fixed");
+        if (o != "fixed" && o != "round_robin") throw ConfigurationError("core_tick_order must be fixed or round_robin (got {})", o);
+        m_tick_round_robin = o == "round_robin";
+        std::cerr << "# core_tick_order: " << o << std::endl;
+      }
 
       bool cows_accel_zero_page = param<bool>("cows_accel_zero_page").desc("Accelerate zero page copy").required();
 
@@ -171,6 +178,8 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
       register_stat(m_llc->s_llc_read_misses).name("llc_read_misses");
       register_stat(m_llc->s_llc_write_misses).name("llc_write_misses");
       register_stat(m_llc->s_llc_mshr_unavailable).name("llc_mshr_unavailable");
+      m_llc->s_mshr_unavail_core.assign(m_num_cores, 0);   // WI-032: per core (LLC misses refused for lack of an MSHR, per attempt)
+      for (int c = 0; c < m_num_cores; c++) register_stat(m_llc->s_mshr_unavail_core[c]).name("llc_mshr_unavailable_core_{}", c);
       register_stat(m_llc->s_llc_total_cows_latency).name("llc_total_cows_latency");
       register_stat(m_llc->s_llc_mshr_allocs).name("llc_mshr_allocs");
       register_stat(m_llc->s_llc_carveout_lines, false).name("llc_carveout_lines");      // WI-010
@@ -364,8 +373,13 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
       }
 
       m_llc->tick();
-      for (auto core : m_cores) {
-        core->tick();
+      if (m_tick_round_robin) {   // WI-032: the first core ticked rotates by one every cycle
+        int n = m_cores.size(), s = (int)(m_clk % n);
+        for (int i = 0; i < n; i++) m_cores[(s + i) % n]->tick();
+      } else {
+        for (auto core : m_cores) {
+          core->tick();
+        }
       }
     }
 
