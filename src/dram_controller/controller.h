@@ -66,6 +66,14 @@ class IDRAMController : public Clocked<IDRAMController> {
      * @brief       WI-030: true if a REFab of `rank` is queued (sent, not yet issued) or in progress (issued < nRFC1 ago).
      */
     virtual bool rank_refresh_busy(int rank) { return false; };
+    /**
+     * @brief       WI-030 A1: bit r set if a request to rank r is queued in the read, write, priority or active buffer (one pass).
+     */
+    virtual uint32_t rank_request_mask() { return 0; };
+    /**
+     * @brief       WI-030 A1: register the stats of requests accepted while their rank's REFab is queued or in progress.
+     */
+    virtual void enable_refresh_arrival_stats() {};
 
     /**
      * @brief       Ticks the memory controller.

@@ -118,6 +118,11 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
     int m_cmd_refab_w30 = -1;
     std::vector<Clk_t> m_ref_busy_until, m_last_refab_issue;
     std::vector<int> m_ref_queued;
+    // WI-030 A1 (stats only, registered when the postponing manager asks): ACCEPTED arrivals at a rank while its REFab is in progress
+    // (wait = refresh end - arrival), split by the REFab's kind, and arrivals while its REFab is queued (sent, not yet issued).
+    std::vector<bool> m_ref_forced;
+    bool m_ref_arrival_stats = false;
+    uint64_t s_arr_ref_opp_n = 0, s_arr_ref_opp_wait = 0, s_arr_ref_forced_n = 0, s_arr_ref_forced_wait = 0, s_arr_ref_queued_n = 0;
     uint64_t s_bound_picks = 0, s_bound_data_held = 0;
     bool m_idle_gap_stats = false;
     std::vector<Clk_t> m_rank_last_cmd;
@@ -255,7 +260,7 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
       {   // WI-030 (state only, unconditional; review C1)
         int R = m_dram->get_level_size("rank");
         m_cmd_refab_w30 = m_dram->m_commands("REFab");
-        m_ref_busy_until.assign(R, -1); m_ref_queued.assign(R, 0); m_last_refab_issue.assign(R, -1);
+        m_ref_busy_until.assign(R, -1); m_ref_queued.assign(R, 0); m_last_refab_issue.assign(R, -1); m_ref_forced.assign(R, false);
       }
       if (m_ignore_ref_bound && !m_cows_table)
         throw ConfigurationError("cows_table_ignore_refresh (WI-028 BOUND ONLY) needs real table access (cows_table_priority)");
@@ -449,6 +454,13 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
         if (m_cows_table && req.type_id == Request::Type::Write) s_write_refusals++;   // WI-021 review D1
         return false;
       }
+      if (m_ref_arrival_stats) {   // WI-030 A1: accepted arrivals while the rank's REFab is in progress / queued
+        int rk = req.addr_vec[m_rank_idx];
+        if (rk >= 0 && m_clk < m_ref_busy_until[rk]) {
+          if (m_ref_forced[rk]) { s_arr_ref_forced_n++; s_arr_ref_forced_wait += m_ref_busy_until[rk] - m_clk; }
+          else { s_arr_ref_opp_n++; s_arr_ref_opp_wait += m_ref_busy_until[rk] - m_clk; }
+        } else if (rk >= 0 && m_ref_queued[rk] > 0) s_arr_ref_queued_n++;
+      }
       if (m_cows_table && req.type_id == Request::Type::Write)   // WI-021: write-buffer high-water mark
         s_write_buffer_hwm = std::max<uint64_t>(s_write_buffer_hwm, m_write_buffer.size());
       if (m_cows_table && req.is_cows_table) {   // WI-019: count accepted table requests only (refusals are retried by the CoWs side)
@@ -507,6 +519,21 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
       return false;
     }
     bool rank_refresh_busy(int rank) override { return m_ref_queued[rank] > 0 || m_clk < m_ref_busy_until[rank]; }
+    uint32_t rank_request_mask() override {   // WI-030 A1: one pass over the four buffers
+      uint32_t m = 0;
+      for (auto* b : {&m_read_buffer, &m_write_buffer, &m_priority_buffer, &m_active_buffer})
+        for (auto& r : *b) { int rk = r.addr_vec[m_rank_idx]; if (rk >= 0) m |= 1u << rk; }
+      return m;
+    }
+    void enable_refresh_arrival_stats() override {
+      if (m_ref_arrival_stats) return;
+      m_ref_arrival_stats = true;
+      register_stat(s_arr_ref_opp_n).name("refresh_accepted_arrivals_during_opportunistic_refab_{}", m_channel_id);
+      register_stat(s_arr_ref_opp_wait).name("refresh_accepted_arrivals_wait_sum_opportunistic_{}", m_channel_id);
+      register_stat(s_arr_ref_forced_n).name("refresh_accepted_arrivals_during_forced_refab_{}", m_channel_id);
+      register_stat(s_arr_ref_forced_wait).name("refresh_accepted_arrivals_wait_sum_forced_{}", m_channel_id);
+      register_stat(s_arr_ref_queued_n).name("refresh_accepted_arrivals_while_refab_queued_{}", m_channel_id);
+    }
     // at REFab issue the REFab itself is still the priority-buffer head: exclude it
     bool rank_has_requests_except_head(int rank) {
       for (auto* b : {&m_read_buffer, &m_write_buffer, &m_active_buffer})
@@ -591,6 +618,7 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
             if (m_last_refab_issue[rk] >= 0 && m_clk - m_last_refab_issue[rk] < m_dram->m_timing_vals("nRFC1"))
               throw std::runtime_error("WI-030 invariant: two REFab of a rank closer than nRFC1");
             m_last_refab_issue[rk] = m_clk; m_ref_busy_until[rk] = m_clk + m_dram->m_timing_vals("nRFC1"); m_ref_queued[rk]--;
+            m_ref_forced[rk] = req_it->refab_forced;   // WI-030 A1 (stats only)
             m_refresh->refab_issued(rk, m_clk, !rank_has_requests_except_head(rk));
           }
         }
