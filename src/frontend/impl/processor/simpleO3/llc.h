@@ -73,6 +73,7 @@ class SimpleO3LLC : public Clocked<SimpleO3LLC> {
     int s_llc_write_misses = 0;
     int s_llc_eviction = 0;
     int s_llc_mshr_unavailable = 0;
+    std::vector<uint64_t> s_mshr_unavail_core;   // WI-032: per source core
     int s_llc_total_cows_latency = 0;
     // WI-004 D6/D7: an LLC miss is counted once, when the request is accepted (MSHR merge or MSHR allocation);
     // requests rejected for retry are counted separately (old llc_*_misses = new + retries, with CoWs off)
