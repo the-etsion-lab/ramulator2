@@ -447,6 +447,10 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
     }
 
 #if 1
+    void on_reset_stats() override {   // WI-033 review L1: start the locality streams fresh at the warmup reset (stats only)
+      if (m_cows_cache != nullptr && m_cows_cache->m_loc_stats) { m_cows_cache->m_loc_pending.clear(); m_cows_cache->m_loc_prev.clear(); }
+    }
+
     bool is_warmup_finished() override {
       for (auto core : m_cores) {
         if (!(core->finished_warmup)){

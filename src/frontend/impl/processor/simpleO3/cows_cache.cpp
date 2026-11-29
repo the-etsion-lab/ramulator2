@@ -479,6 +479,8 @@ void CoWsCache::loc_access(Addr_t page_num, bool real_present, Clk_t clk) {   //
 void CoWsCache::loc_finalize() {   // WI-033: table reads never followed by a +-2 neighbour read
     for (auto& [g, v] : m_loc_pending) s_loc_ttn[4] += v.size();
     m_loc_pending.clear();
+    uint64_t n = 0; for (auto x : s_loc_ttn) n += x;   // review L1: every post-warmup table read is resolved or `never`
+    if (n != s_loc_real_misses) throw std::runtime_error("WI-033 L1: time-to-neighbour total != table reads");
 }
 
 CoWsCache::Line* CoWsCache::region_line(Addr_t page_num) {   // WI-020
