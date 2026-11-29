@@ -427,6 +427,60 @@ CoWsCache::TokenPtr CoWsCache::table_read(Addr_t page_num, bool demand) {
     return t;
 }
 
+void CoWsCache::loc_access(Addr_t page_num, bool real_present, Clk_t clk) {   // WI-033 (stats only)
+    uint64_t g = page_num >> m_entry_shift;
+    if (m_loc_shadow[0].sets.empty()) for (auto& s : m_loc_shadow) s.sets.resize(m_nsets);
+    for (int w = 0; w < kLocWindows; w++) {
+        auto& sh = m_loc_shadow[w];
+        auto& set = sh.sets[g % m_nsets];
+        auto it = std::find(set.begin(), set.end(), g);
+        bool shit = it != set.end();
+        if (shit) { set.erase(it); set.push_back(g); }   // MRU at the back
+        else {
+            std::vector<uint64_t> nb;
+            switch (w) {
+                case 0: nb = {g + 1}; break;
+                case 1: if (g >= 1) nb.push_back(g - 1); nb.push_back(g + 1); break;
+                case 2: for (int64_t d = -2; d <= 2; d++) if (d != 0 && (int64_t)g + d >= 0) nb.push_back(g + d); break;
+                case 3: for (uint64_t x = g & ~3ull; x < (g & ~3ull) + 4; x++) if (x != g) nb.push_back(x); break;
+                default: for (uint64_t x = g & ~7ull; x < (g & ~7ull) + 8; x++) if (x != g) nb.push_back(x); break;
+            }
+            nb.push_back(g);   // the demand entry last (MRU)
+            for (uint64_t x : nb) {
+                auto& s2 = sh.sets[x % m_nsets];
+                auto j = std::find(s2.begin(), s2.end(), x);
+                if (j != s2.end()) { if (x == g) { s2.erase(j); s2.push_back(x); } continue; }
+                if (s2.size() >= m_assoc) s2.pop_front();
+                s2.push_back(x);
+            }
+        }
+        if (shit && !real_present) s_loc_avoided[w]++;
+        if (!shit && real_present) s_loc_extra[w]++;
+    }
+    if (real_present) { s_loc_real_hits++; return; }
+    s_loc_real_misses++;   // a table read
+    int stream = m_loc_core;
+    auto p = m_loc_prev.find(stream);
+    if (p != m_loc_prev.end()) {
+        uint64_t d = g > p->second ? g - p->second : p->second - g;
+        s_loc_dist[d == 0 ? 0 : d == 1 ? 1 : d == 2 ? 2 : d <= 4 ? 3 : d <= 16 ? 4 : d <= 256 ? 5 : 6]++;
+    }
+    m_loc_prev[stream] = g;
+    for (int64_t d : {-2, -1, 1, 2}) {   // resolve earlier reads waiting for a +-2 neighbour (this read is their neighbour)
+        if ((int64_t)g + d < 0) continue;
+        auto q = m_loc_pending.find(g + d);
+        if (q == m_loc_pending.end()) continue;
+        for (Clk_t t : q->second) { Clk_t dt = clk - t; s_loc_ttn[dt < 100 ? 0 : dt < 300 ? 1 : dt < 1000 ? 2 : 3]++; }
+        m_loc_pending.erase(q);
+    }
+    m_loc_pending[g].push_back(clk);
+}
+
+void CoWsCache::loc_finalize() {   // WI-033: table reads never followed by a +-2 neighbour read
+    for (auto& [g, v] : m_loc_pending) s_loc_ttn[4] += v.size();
+    m_loc_pending.clear();
+}
+
 CoWsCache::Line* CoWsCache::region_line(Addr_t page_num) {   // WI-020
     Addr_t g = page_num >> m_entry_shift;
     auto it = m_region_lines.find(g);
@@ -657,6 +711,10 @@ std::tuple<bool, uint32_t, bool> CoWsCache::llc_miss(Addr_t baddr, bool is_write
     if(is_write && !miss_not_handled) {
         s_lookups_write_alloc++;
     }
+    if (m_loc_stats && !miss_not_handled) {   // WI-033 (stats only; a not-handled miss is retried and counted then)
+        if (m_loc_core < 0) throw std::runtime_error("WI-033 review D3: llc_miss without a valid source core");
+        loc_access(page_num, !cows_cache_miss, clk);
+    }
     if(miss_not_handled) {
         s_miss_not_handled++;
         s_miss_not_handled_on_llc_miss++;
@@ -762,6 +820,7 @@ std::tuple<bool, uint32_t, bool> CoWsCache::llc_evict(Addr_t baddr, bool evict_d
     auto& set = m_cache_sets[set_idx];   // WI-004 D1: the real set, not a copy
 
     auto [cows_cache_miss, cows_cache_evicted, miss_not_handled] = m_policy->llc_evict(set, entry, block_idx, evict_dirty, page);
+    if (m_loc_stats) loc_access(page_num, !cows_cache_miss && !miss_not_handled, clk);   // WI-033 (stats only; write-back stream)
     if(miss_not_handled) {
         s_miss_not_handled++;
         s_miss_not_handled_on_llc_evict++;

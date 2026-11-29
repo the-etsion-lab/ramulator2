@@ -5,6 +5,9 @@
 #include <vector>
 #include <array>
 #include <list>
+#include <deque>
+#include <algorithm>
+#include <map>
 #include <bit>
 #include <cassert>
 #include <unordered_map>
@@ -455,6 +458,25 @@ public:
     // WI-018 amendment (stats only): per-core cumulative LLC read-miss fills by kind, [core][0 written, 1 redirected (unwritten,
     // renamed), 2 not renamed (unwritten)]; sampled by each core at its 1M-instruction IPC samples (core<N>_cows_interval)
     std::vector<std::array<uint64_t, 3>> m_core_fill_kind;
+    // WI-033 (Q-23, stats only; nothing feeds back into timing): spatial locality of CoWs-cache misses.
+    //  - 5 shadow CoWs caches (same sets / ways, LRU on access like LRU_nohit's miss / evict paths); a shadow MISS fetches the window's
+    //    absent neighbours (MRU) then the entry (MRU); a shadow hit fetches nothing. avoided = shadow hit & real miss, extra = shadow
+    //    miss & real hit (real hit = the entry is in the real cache, incl. hit-under-miss).
+    //  - distance |g - g_prev| between consecutive table reads of a stream (stream = source core on llc_miss, one write-back stream);
+    //  - time from a table read of g to the next table read of g' with 1 <= |g' - g| <= 2 (any stream).
+    bool m_loc_stats = false;
+    int m_loc_core = -1;   // set by the LLC before llc_miss (source core) / llc_evict (-1 = write-back stream)
+    static constexpr int kLocWindows = 5;   // +1, +-1, +-2, aligned 4, aligned 8
+    struct LocShadow { std::vector<std::deque<uint64_t>> sets; uint64_t avoided = 0, extra = 0; };
+    std::array<LocShadow, kLocWindows> m_loc_shadow;
+    uint64_t s_loc_real_misses = 0, s_loc_real_hits = 0;
+    std::array<uint64_t, kLocWindows> s_loc_avoided{}, s_loc_extra{};
+    std::map<int, uint64_t> m_loc_prev;                 // stream -> previous table-read entry
+    std::array<uint64_t, 7> s_loc_dist{};               // 0, 1, 2, 3-4, 5-16, 17-256, > 256
+    std::unordered_map<uint64_t, std::vector<Clk_t>> m_loc_pending;   // entry -> clocks of table reads waiting for a +-2 neighbour
+    std::array<uint64_t, 5> s_loc_ttn{};                // < 100, 100-300, 300-1000, > 1000, never (set at finalize)
+    void loc_access(Addr_t page_num, bool real_present, Clk_t clk);
+    void loc_finalize();
     uint64_t s_tracked_pages = 0;         // pages with an entry (= renamed pages when placement != self); whole run
     // WI-015: table-line fetch - one table read brings the whole 64B table line (entries_per_line entries of consecutive pages)
     bool m_table_line_fetch = false;

@@ -290,6 +290,20 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
           }
         }
         register_stat(m_cows_cache->s_line_fetches).name("cows_line_fetches");
+        if (param<bool>("cows_miss_locality_stats").desc("WI-033: CoWs-miss spatial locality stats (shadow caches; stats only)").default_val(false)) {
+          m_cows_cache->m_loc_stats = true;
+          const char* wn[] = {"p1", "pm1", "pm2", "al4", "al8"};
+          register_stat(m_cows_cache->s_loc_real_misses).name("cows_loc_real_misses");
+          register_stat(m_cows_cache->s_loc_real_hits).name("cows_loc_real_hits");
+          for (int w = 0; w < CoWsCache::kLocWindows; w++) {
+            register_stat(m_cows_cache->s_loc_avoided[w]).name("cows_loc_avoided_{}", wn[w]);
+            register_stat(m_cows_cache->s_loc_extra[w]).name("cows_loc_extra_{}", wn[w]);
+          }
+          const char* dn[] = {"0", "1", "2", "3_4", "5_16", "17_256", "gt256"};
+          for (int k = 0; k < 7; k++) register_stat(m_cows_cache->s_loc_dist[k]).name("cows_loc_dist_{}", dn[k]);
+          const char* tn[] = {"lt100", "100_300", "300_1000", "gt1000", "never"};
+          for (int k = 0; k < 5; k++) register_stat(m_cows_cache->s_loc_ttn[k]).name("cows_loc_time_to_neighbor_{}", tn[k]);
+        }
         register_stat(m_cows_cache->s_line_siblings_present).name("cows_line_siblings_present");
         register_stat(m_cows_cache->s_line_siblings_dropped).name("cows_line_siblings_dropped");
         register_stat(m_cows_cache->s_line_sibling_victim_writes).name("cows_line_sibling_victim_writes");
@@ -421,6 +435,7 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
         }
       }
       if(m_cows_cache != nullptr) {
+        if (m_cows_cache->m_loc_stats) m_cows_cache->loc_finalize();   // WI-033
         m_cows_cache->fini();
       }
       m_llc->fini();
