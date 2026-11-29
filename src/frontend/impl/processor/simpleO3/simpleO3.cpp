@@ -303,6 +303,19 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
           for (int k = 0; k < 7; k++) register_stat(m_cows_cache->s_loc_dist[k]).name("cows_loc_dist_{}", dn[k]);
           const char* tn[] = {"lt100", "100_300", "300_1000", "gt1000", "never"};
           for (int k = 0; k < 5; k++) register_stat(m_cows_cache->s_loc_ttn[k]).name("cows_loc_time_to_neighbor_{}", tn[k]);
+          if (param<bool>("cows_miss_locality_b1").desc("WI-033 B1: LRU-insertion and side-buffer shadow variants (stats only)").default_val(false)) {
+            m_cows_cache->m_loc_b1 = true;
+            const char* ln[] = {"p1", "pm2", "al4"};
+            for (int w = 0; w < CoWsCache::kLruWindows; w++) {
+              register_stat(m_cows_cache->s_lru_avoided[w]).name("cows_loc_lru_avoided_{}", ln[w]);
+              register_stat(m_cows_cache->s_lru_extra[w]).name("cows_loc_lru_extra_{}", ln[w]);
+            }
+            const char* bn[] = {"pm2_64", "pm2_256", "pm2_1024", "al8_64", "al8_256", "al8_1024"};
+            for (int i = 0; i < CoWsCache::kBufCfgs; i++) {
+              register_stat(m_cows_cache->s_buf_avoided[i]).name("cows_loc_buf_avoided_{}", bn[i]);
+              register_stat(m_cows_cache->s_buf_avoided_evict[i]).name("cows_loc_buf_avoided_evictpath_{}", bn[i]);
+            }
+          }
         }
         register_stat(m_cows_cache->s_line_siblings_present).name("cows_line_siblings_present");
         register_stat(m_cows_cache->s_line_siblings_dropped).name("cows_line_siblings_dropped");

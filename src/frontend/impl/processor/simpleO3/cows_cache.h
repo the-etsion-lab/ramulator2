@@ -475,6 +475,20 @@ public:
     std::array<uint64_t, 7> s_loc_dist{};               // 0, 1, 2, 3-4, 5-16, 17-256, > 256
     std::unordered_map<uint64_t, std::vector<Clk_t>> m_loc_pending;   // entry -> clocks of table reads waiting for a +-2 neighbour
     std::array<uint64_t, 5> s_loc_ttn{};                // < 100, 100-300, 300-1000, > 1000, never (set at finalize)
+    // WI-033 B1 (stats only, cows_miss_locality_b1): pollution-free variants.
+    //  LRU insertion (+1, +-2, al4): neighbours enter at the LRU end, the demand entry at MRU.
+    //  Side buffer (+-2, al8 x N = 64 / 256 / 1024): the main cache is the real cache; neighbours of a table read that are in neither the
+    //  real cache nor the buffer are pushed into a FIFO of N entry ids; a real miss found in the buffer is avoided (no read, no fetch).
+    //  At each push, buffer entries already in the real cache are dropped first (review B-N1). Evict-path avoided reported apart (B-N2).
+    bool m_loc_b1 = false;
+    static constexpr int kLruWindows = 3, kBufCfgs = 6;
+    std::array<LocShadow, kLruWindows> m_loc_lru;
+    std::array<uint64_t, kLruWindows> s_lru_avoided{}, s_lru_extra{};
+    struct LocBuf { std::deque<uint64_t> q; std::unordered_set<uint64_t> in; size_t cap = 0; int win = 0; };
+    std::array<LocBuf, kBufCfgs> m_loc_buf;
+    std::array<uint64_t, kBufCfgs> s_buf_avoided{}, s_buf_avoided_evict{};
+    bool loc_real_present(uint64_t g);
+    void loc_b1(uint64_t g, bool real_present);
     void loc_access(Addr_t page_num, bool real_present, Clk_t clk);
     void loc_finalize();
     uint64_t s_tracked_pages = 0;         // pages with an entry (= renamed pages when placement != self); whole run

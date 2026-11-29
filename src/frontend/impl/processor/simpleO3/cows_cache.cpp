@@ -457,6 +457,7 @@ void CoWsCache::loc_access(Addr_t page_num, bool real_present, Clk_t clk) {   //
         if (shit && !real_present) s_loc_avoided[w]++;
         if (!shit && real_present) s_loc_extra[w]++;
     }
+    if (m_loc_b1) loc_b1(g, real_present);   // WI-033 B1
     if (real_present) { s_loc_real_hits++; return; }
     s_loc_real_misses++;   // a table read
     int stream = m_loc_core;
@@ -474,6 +475,71 @@ void CoWsCache::loc_access(Addr_t page_num, bool real_present, Clk_t clk) {   //
         m_loc_pending.erase(q);
     }
     m_loc_pending[g].push_back(clk);
+}
+
+bool CoWsCache::loc_real_present(uint64_t g) {   // WI-033 B1: read-only lookup of entry g in the real cache
+    const auto& set = m_cache_sets[g & (m_nsets - 1)];
+    uint64_t tag = g >> AddrParser::getSetBits();
+    for (const Line* l : set) if (l->getTag() == tag) return true;
+    return false;
+}
+
+static void loc_window(int kind, uint64_t g, std::vector<uint64_t>& nb) {   // 0 +1, 1 +-2, 2 al4, 3 al8
+    nb.clear();
+    switch (kind) {
+        case 0: nb.push_back(g + 1); break;
+        case 1: for (int64_t d = -2; d <= 2; d++) if (d != 0 && (int64_t)g + d >= 0) nb.push_back(g + d); break;
+        case 2: for (uint64_t x = g & ~3ull; x < (g & ~3ull) + 4; x++) if (x != g) nb.push_back(x); break;
+        default: for (uint64_t x = g & ~7ull; x < (g & ~7ull) + 8; x++) if (x != g) nb.push_back(x); break;
+    }
+}
+
+void CoWsCache::loc_b1(uint64_t g, bool real_present) {   // WI-033 B1 (stats only)
+    std::vector<uint64_t> nb;
+    if (m_loc_lru[0].sets.empty()) {
+        for (auto& s : m_loc_lru) s.sets.resize(m_nsets);
+        const size_t caps[3] = {64, 256, 1024};
+        for (int i = 0; i < kBufCfgs; i++) { m_loc_buf[i].cap = caps[i % 3]; m_loc_buf[i].win = i < 3 ? 1 : 3; }
+    }
+    const int lru_kind[kLruWindows] = {0, 1, 2};
+    for (int w = 0; w < kLruWindows; w++) {   // LRU insertion
+        auto& sh = m_loc_lru[w];
+        auto& set = sh.sets[g % m_nsets];
+        auto it = std::find(set.begin(), set.end(), g);
+        bool shit = it != set.end();
+        if (shit) { set.erase(it); set.push_back(g); }
+        else {
+            if (set.size() >= m_assoc) set.pop_front();
+            set.push_back(g);   // demand entry at MRU
+            loc_window(lru_kind[w], g, nb);
+            for (uint64_t x : nb) {
+                auto& s2 = sh.sets[x % m_nsets];
+                if (std::find(s2.begin(), s2.end(), x) != s2.end()) continue;
+                if (s2.size() >= m_assoc) s2.pop_front();   // the LRU entry leaves, the neighbour takes the LRU end
+                s2.push_front(x);
+            }
+        }
+        if (shit && !real_present) s_lru_avoided[w]++;
+        if (!shit && real_present) s_lru_extra[w]++;
+    }
+    if (real_present) return;
+    for (int i = 0; i < kBufCfgs; i++) {   // side buffers: only real misses matter
+        auto& b = m_loc_buf[i];
+        if (b.in.count(g)) {   // avoided: g moves to the main (= real) cache; no read, no neighbour fetch
+            s_buf_avoided[i]++; if (m_loc_core < 0) s_buf_avoided_evict[i]++;
+            b.in.erase(g); b.q.erase(std::find(b.q.begin(), b.q.end(), g));
+            continue;
+        }
+        for (auto it = b.q.begin(); it != b.q.end();) {   // B-N1: drop buffer entries that are in the real cache by now
+            if (loc_real_present(*it)) { b.in.erase(*it); it = b.q.erase(it); } else ++it;
+        }
+        loc_window(b.win, g, nb);
+        for (uint64_t x : nb) {
+            if (b.in.count(x) || loc_real_present(x)) continue;
+            if (b.q.size() >= b.cap) { b.in.erase(b.q.front()); b.q.pop_front(); }
+            b.q.push_back(x); b.in.insert(x);
+        }
+    }
 }
 
 void CoWsCache::loc_finalize() {   // WI-033: table reads never followed by a +-2 neighbour read
