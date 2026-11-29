@@ -266,6 +266,16 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
             register_stat(m_cows_cache->s_src_rows_moved).name("cows_src_rows_moved");
             register_stat(m_cows_cache->s_data_in_table_region).name("cows_data_in_table_region");
             register_stat(m_cows_cache->s_table_reads_done).name("cows_table_reads_done");
+            m_cows_cache->m_table_issue_delay = param<int>("cows_table_issue_delay")
+              .desc("WI-034: cycles from the LLC lookup to queuing the llc_miss-path table READ (0 = at the lookup)").default_val(0);
+            if (m_cows_cache->m_table_issue_delay > 0) {
+              std::cerr << "# CoWs table: llc_miss-path table reads queued " << m_cows_cache->m_table_issue_delay << " cycles after the lookup" << std::endl;
+              register_stat(m_cows_cache->s_table_read_delayed).name("cows_table_reads_delayed");
+              register_stat(m_cows_cache->s_table_delay_violations).name("cows_table_delay_violations");
+              register_stat(m_cows_cache->s_lookup_to_send_sum).name("cows_table_read_lookup_to_send_sum");
+              register_stat(m_cows_cache->s_lookup_to_send_n).name("cows_table_read_lookup_to_send_n");
+              register_stat(m_cows_cache->s_lookup_to_send_mean).name("cows_table_read_lookup_to_send_mean");
+            }
             register_stat(m_cows_cache->s_table_read_e2e_sum).name("cows_table_read_e2e_latency_sum");
             register_stat(m_cows_cache->s_table_read_e2e_mean).name("cows_table_read_e2e_latency_mean");
             register_stat(m_cows_cache->s_token_waiters_sum).name("cows_table_read_waiters_sum");

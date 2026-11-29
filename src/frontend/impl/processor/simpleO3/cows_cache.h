@@ -569,6 +569,15 @@ public:
     TokenPtr m_last_token;          // set by llc_miss / llc_evict for the LLC request they returned (take_last_token)
     std::unordered_map<Addr_t, TokenPtr> m_pending_table;   // table line address -> in-flight read
     std::list<Request> m_table_queue;                        // table requests not yet accepted by the memory system
+    // WI-034 (B16): cows_table_issue_delay d > 0 queues the table READs of the llc_miss path (demand and region reads) d cycles after the
+    // lookup (the LLC miss is known only after the tag check). Tokens are still created at the lookup (joins / e2e unchanged). Write-back
+    // path reads and table writes are not delayed (review D1). d = 0: the original path.
+    uint32_t m_table_issue_delay = 0;
+    bool m_in_llc_miss = false;
+    struct DelayedRead { Clk_t lookup, release; Request r; };
+    std::list<DelayedRead> m_table_delayed;
+    uint64_t s_table_read_delayed = 0, s_table_delay_violations = 0, s_lookup_to_send_sum = 0, s_lookup_to_send_n = 0;
+    float s_lookup_to_send_mean = 0;
     uint64_t s_table_tokens = 0, s_table_token_joins = 0, s_table_read_retries = 0, s_table_write_retries = 0;
     uint64_t s_table_writes_issued = 0, s_src_rows_moved = 0, s_data_in_table_region = 0;
     std::map<uint32_t, uint64_t> m_token_waiters_hist;      // LLC waiters per completed token (review R6)

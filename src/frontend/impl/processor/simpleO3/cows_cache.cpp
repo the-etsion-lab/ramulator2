@@ -423,7 +423,11 @@ CoWsCache::TokenPtr CoWsCache::table_read(Addr_t page_num, bool demand) {
         }
     });
     r.is_cows_table = true;
-    m_table_queue.push_back(r);
+    if (m_table_issue_delay > 0 && m_in_llc_miss) {   // WI-034: released d cycles after the lookup
+        m_table_delayed.push_back({m_now, m_now + m_table_issue_delay, r}); s_table_read_delayed++;
+    } else {
+        m_table_queue.push_back(r);
+    }
     return t;
 }
 
@@ -610,8 +614,18 @@ void CoWsCache::table_write(Addr_t page_num) {   // one masked 64B WRITE per tab
 }
 
 void CoWsCache::issue_table_requests(IMemorySystem* ms) {   // every LLC tick; refusals (queue full) retry next tick
+    while (!m_table_delayed.empty() && m_table_delayed.front().release <= m_now) {   // WI-034: release in order
+        auto& d = m_table_delayed.front();
+        if (m_now != d.release) s_table_delay_violations++;   // must be released exactly at lookup + d (LLC ticks every cycle)
+        d.r.cows_lookup_clk = d.lookup;   // stats only
+        m_table_queue.push_back(d.r); m_table_delayed.pop_front();
+    }
     for (auto it = m_table_queue.begin(); it != m_table_queue.end(); ) {
+        bool is_read = it->type_id == Request::Type::Read;
+        Clk_t lk = it->cows_lookup_clk;
         if (ms->send(*it)) {
+            if (m_table_issue_delay > 0 && is_read && lk >= 0) { s_lookup_to_send_sum += m_now - lk; s_lookup_to_send_n++;
+                s_lookup_to_send_mean = (float)s_lookup_to_send_sum / s_lookup_to_send_n; }
             it = m_table_queue.erase(it);
         } else {
             if (it->type_id == Request::Type::Read) s_table_read_retries++; else s_table_write_retries++;
@@ -751,6 +765,7 @@ std::tuple<bool, uint32_t, bool> CoWsCache::llc_hit(Addr_t baddr, bool is_write,
 std::tuple<bool, uint32_t, bool> CoWsCache::llc_miss(Addr_t baddr, bool is_write, Clk_t clk, int total_llc_misses)
 {
     if (m_last_token) throw std::runtime_error("WI-019 review B1: a table token was not taken by the LLC before the next lookup");
+    struct InMiss { bool& f; InMiss(bool& x) : f(x) { f = true; } ~InMiss() { f = false; } } in_miss_guard(m_in_llc_miss);   // WI-034
     AddrParser ap(baddr);
     auto page_addr = ap.getPageAddr();
     auto page_num = ap.getPageNum();

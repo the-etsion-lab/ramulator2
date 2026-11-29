@@ -47,6 +47,7 @@ struct Request {
   // WI-022 (stats only): a table read's wait before its first command, by cause (controller ticks), and its first-command clock
   uint32_t cows_wait_wm = 0, cows_wait_busy = 0, cows_wait_notready = 0, cows_wait_ready = 0, cows_wait_nr_bank = 0;
   Clk_t cows_first_cmd = -1;
+  Clk_t cows_lookup_clk = -1;   // WI-034 (stats only): LLC lookup cycle of a delayed table READ
   bool refab_forced = false;              // WI-030 A1: a REFab request the postponing manager forced (stats only)
 
   Clk_t core2llc = -1;   // Clock cycle when the request arrives at LLC
