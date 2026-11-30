@@ -251,6 +251,7 @@ bool SimpleO3LLC::send(Request req) {
       bool cows_miss_not_handled = false;
       // WI-004 D2: pass the original request type (req was converted Write->Read above); used for stats only
       m_cows_cache->m_loc_core = req.source_id;   // WI-033 (stats only)
+      m_cows_cache->m_loc_tag = req.trace_tag;    // WI-038 (stats only)
       std::tie(cows_miss, cows_latency, cows_miss_not_handled) = m_cows_cache->llc_miss(req.addr, dirty, m_clk, total_misses());
       fill_tok = m_cows_cache->take_last_token();
       if(cows_miss_not_handled) {
@@ -409,6 +410,7 @@ void SimpleO3LLC::evict_line(CacheSet_t& set, CacheSet_t::iterator victim_it) {
     bool cows_miss_not_handled = false;
     if(m_cows_cache != nullptr) {
       m_cows_cache->m_loc_core = -1;   // WI-033 (stats only): the write-back stream
+      m_cows_cache->m_loc_tag = 0;     // WI-038
       std::tie(cows_miss, cows_latency, cows_miss_not_handled) = m_cows_cache->llc_evict(victim_it->addr, victim_it->dirty, m_clk, total_misses());
       // WI-004 C1: if the CoWs entry cannot be installed (all ways pending), llc_evict still updates the table entry and
       // returns the table-fetch latency; the writeback cannot be retried, so it proceeds after that latency.

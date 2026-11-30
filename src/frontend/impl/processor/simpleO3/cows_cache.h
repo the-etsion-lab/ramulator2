@@ -465,6 +465,7 @@ public:
     //  - distance |g - g_prev| between consecutive table reads of a stream (stream = source core on llc_miss, one write-back stream);
     //  - time from a table read of g to the next table read of g' with 1 <= |g' - g| <= 2 (any stream).
     bool m_loc_stats = false;
+    uint8_t m_loc_tag = 0;   // WI-038 (stats only): request trace_tag, set by the LLC with m_loc_core; written to the lookup record's byte 15 (kind 0)
     int m_loc_core = -1;   // set by the LLC before llc_miss (source core) / llc_evict (-1 = write-back stream)
     static constexpr int kLocWindows = 5;   // +1, +-1, +-2, aligned 4, aligned 8
     struct LocShadow { std::vector<std::deque<uint64_t>> sets; uint64_t avoided = 0, extra = 0; };
@@ -492,7 +493,7 @@ public:
     void loc_access(Addr_t page_num, bool real_present, Clk_t clk);
     // WI-035 Part A (stats only): binary lookup trace (cows_lookup_trace). Header (A-N4) then 16-byte records:
     // u64 cycle | u32 physical page | i8 core (-1 write-back path) | u8 kind (0 llc_miss, 1 llc_evict, 2 WARMUP_END) | u8 outcome
-    // (0 hit, 1 miss, 2 hit-under-miss, 3 not handled) | u8 pad. Recorded from the start; the marker at the warmup reset.
+    // (0 hit, 1 miss, 2 hit-under-miss, 3 not handled) | u8 tag (v2, WI-038: request trace_tag for kind 0, else 0; v1: pad 0). Recorded from the start; the marker at the warmup reset.
     FILE* m_trace = nullptr;
     std::vector<uint8_t> m_trace_buf;
     void trace_open(const std::string& path);

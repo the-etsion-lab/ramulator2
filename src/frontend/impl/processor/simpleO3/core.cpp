@@ -76,6 +76,13 @@ bool SimpleO3Core::Trace::read_next_inst()
   // if it's a zero page copy instruction and we're accelerating that, skip the rest of the parsing
   if(!(is_write_inject && m_cows_accel_zero_page)) {
     size_t comment_pos;
+    uint8_t tag = 0;   // WI-038 (stats only): classify the type comment before it is cut
+    if (size_t h = line.find('#'); h != std::string::npos) {
+      size_t b = line.find_first_not_of(' ', h + 1), e = line.find_last_not_of(" \r");
+      std::string t = (b == std::string::npos || e < b) ? std::string() : line.substr(b, e - b + 1);
+      tag = t == "I" ? 1 : t == "PW" ? 2 : t == "M(R)" ? 3 : t == "M(W)" ? 4 : t == "M(WI)" ? 5 : 7;
+      if (tag == 7 && s_tag_other_strings.insert(t).second) printf("# WI-038: unknown trace type comment '%s' (tag 7)\n", t.c_str());
+    }
     if( ((comment_pos = line.find("  #")) != std::string::npos) ||
         ((comment_pos = line.find(" #")) != std::string::npos) ||
         ((comment_pos = line.find("#")) != std::string::npos)) {
@@ -102,9 +109,9 @@ bool SimpleO3Core::Trace::read_next_inst()
       assert(addr_get_asid(store_addr) == 0);
       store_addr = addr_set_asid(store_addr, m_asid);  // add ASID to the address
 
-      m_trace.push_back({bubble_count, load_addr, store_addr});
+      m_trace.push_back({bubble_count, load_addr, store_addr, tag});
     } else {
-      m_trace.push_back({bubble_count, load_addr, -1});
+      m_trace.push_back({bubble_count, load_addr, -1, tag});
     }
   }
   return !m_trace_file->fail();
@@ -183,6 +190,7 @@ SimpleO3Core::SimpleO3Core(int id, int ipc, int depth, size_t num_expected_insts
   m_num_bubbles = inst.bubble_count;
   m_load_addr = inst.load_addr;
   m_writeback_addr = inst.store_addr;
+  m_load_tag = inst.tag;   // WI-038
 
   // if no warmup, consider the warmup period finished at the beginning.
   finished_warmup = (m_num_warmup_insts == 0);
@@ -260,6 +268,7 @@ void SimpleO3Core::tick() {
     };
 
     Request load_request(m_load_addr, Request::Type::Read, m_id, m_callback);
+    load_request.trace_tag = m_load_tag;   // WI-038 (stats only)
     if (!m_translation->translate(load_request)) {
       return;
     };
@@ -281,6 +290,7 @@ void SimpleO3Core::tick() {
   // Third, try to send the writeback to the LLC
   if (m_writeback_addr != -1) {
     Request writeback_request(m_writeback_addr, Request::Type::Write, m_id, m_callback);
+    writeback_request.trace_tag = 6;   // WI-038 (stats only): the record's 3rd-token core write
     if (!m_translation->translate(writeback_request)) {
       return;
     };
@@ -293,6 +303,7 @@ void SimpleO3Core::tick() {
   m_num_bubbles = inst.bubble_count;
   m_load_addr = inst.load_addr;
   m_writeback_addr = inst.store_addr;
+  m_load_tag = inst.tag;   // WI-038
 }
 
 void SimpleO3Core::receive(Request& req) {

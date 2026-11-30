@@ -2,6 +2,7 @@
 #define     RAMULATOR_FRONTEND_PROCESSOR_CORE_H
 
 #include <vector>
+#include <set>
 #include <string>
 #include <functional>
 #include <random>
@@ -24,6 +25,7 @@ class SimpleO3Core : public Clocked<SimpleO3Core> {
       int bubble_count = 0;
       Addr_t load_addr = -1;
       Addr_t store_addr = -1;
+      uint8_t tag = 0;   // WI-038 (stats only): record type comment, 0 none, 1 I, 2 PW, 3 M(R), 4 M(W), 5 M(WI), 7 other
 
       std::string toString() const {
         return "Bubbles: " + std::to_string(bubble_count) +
@@ -34,6 +36,7 @@ class SimpleO3Core : public Clocked<SimpleO3Core> {
 
     std::vector<Inst> m_trace;
     size_t m_trace_nline = 0;
+    std::set<std::string> s_tag_other_strings;   // WI-038 (stats only): distinct unknown type comments (expected none)
     size_t m_trace_length = 0;
     size_t m_curr_trace_idx = 0;
 
@@ -130,6 +133,7 @@ class SimpleO3Core : public Clocked<SimpleO3Core> {
     int    m_num_bubbles = 0;
     Addr_t m_load_addr = -1;
     Addr_t m_writeback_addr = -1;
+    uint8_t m_load_tag = 0;   // WI-038 (stats only): tag of the current record's load
 
     size_t m_num_expected_insts = 0;
     size_t m_warmup_percent = 0;
