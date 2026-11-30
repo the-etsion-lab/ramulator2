@@ -300,6 +300,10 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
           }
         }
         register_stat(m_cows_cache->s_line_fetches).name("cows_line_fetches");
+        {   // WI-035 Part A: CoWs lookup trace (stats only; default off). Opened here, after the entry geometry is known.
+          std::string tp = param<std::string>("cows_lookup_trace").desc("WI-035: binary CoWs lookup trace file (empty = off)").default_val("");
+          if (!tp.empty()) { m_cows_cache->trace_open(tp); std::cerr << "# CoWs lookup trace: " << tp << std::endl; }
+        }
         if (param<bool>("cows_miss_locality_stats").desc("WI-033: CoWs-miss spatial locality stats (shadow caches; stats only)").default_val(false)) {
           m_cows_cache->m_loc_stats = true;
           const char* wn[] = {"p1", "pm1", "pm2", "al4", "al8"};
@@ -459,6 +463,7 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
       }
       if(m_cows_cache != nullptr) {
         if (m_cows_cache->m_loc_stats) m_cows_cache->loc_finalize();   // WI-033
+        m_cows_cache->trace_close();   // WI-035
         m_cows_cache->fini();
       }
       m_llc->fini();
@@ -472,6 +477,7 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
 #if 1
     void on_reset_stats() override {   // WI-033 review L1: start the locality streams fresh at the warmup reset (stats only)
       if (m_cows_cache != nullptr && m_cows_cache->m_loc_stats) { m_cows_cache->m_loc_pending.clear(); m_cows_cache->m_loc_prev.clear(); }
+      if (m_cows_cache != nullptr && m_cows_cache->m_trace) m_cows_cache->trace_rec(m_clk, 0, 0, 2, 0);   // WI-035 WARMUP_END marker
     }
 
     bool is_warmup_finished() override {

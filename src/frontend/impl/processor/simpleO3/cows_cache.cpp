@@ -546,6 +546,29 @@ void CoWsCache::loc_b1(uint64_t g, bool real_present) {   // WI-033 B1 (stats on
     }
 }
 
+void CoWsCache::trace_open(const std::string& path) {   // WI-035 (stats only)
+    m_trace = std::fopen(path.c_str(), "wb");
+    if (!m_trace) throw std::runtime_error("WI-035: cannot open cows_lookup_trace " + path);
+    struct __attribute__((packed)) Hdr { char magic[8]; uint32_t version, record_size, entry_shift, nsets, assoc, entry_pages; } h;
+    std::memcpy(h.magic, "COWSTRC1", 8); h.version = 1; h.record_size = 16; h.entry_shift = m_entry_shift; h.nsets = m_nsets;
+    h.assoc = m_assoc; h.entry_pages = m_entry_pages;
+    std::fwrite(&h, sizeof h, 1, m_trace);
+    m_trace_buf.reserve(1 << 20);
+}
+
+void CoWsCache::trace_rec(Clk_t clk, Addr_t page_num, int core, uint8_t kind, uint8_t outcome) {   // WI-035
+    if (page_num >= (1ull << 32)) throw std::runtime_error("WI-035 A-N1: physical page number does not fit 32 bits");
+    uint8_t r[16]; uint64_t c = clk; uint32_t p = (uint32_t)page_num; int8_t co = (int8_t)core;
+    std::memcpy(r, &c, 8); std::memcpy(r + 8, &p, 4); std::memcpy(r + 12, &co, 1); r[13] = kind; r[14] = outcome; r[15] = 0;
+    m_trace_buf.insert(m_trace_buf.end(), r, r + 16);
+    if (m_trace_buf.size() >= (1 << 20)) { std::fwrite(m_trace_buf.data(), 1, m_trace_buf.size(), m_trace); m_trace_buf.clear(); }
+}
+
+void CoWsCache::trace_close() {   // WI-035
+    if (!m_trace) return;
+    std::fwrite(m_trace_buf.data(), 1, m_trace_buf.size(), m_trace); m_trace_buf.clear(); std::fclose(m_trace); m_trace = nullptr;
+}
+
 void CoWsCache::loc_finalize() {   // WI-033: table reads never followed by a +-2 neighbour read
     for (auto& [g, v] : m_loc_pending) s_loc_ttn[4] += v.size();
     m_loc_pending.clear();
@@ -791,6 +814,8 @@ std::tuple<bool, uint32_t, bool> CoWsCache::llc_miss(Addr_t baddr, bool is_write
     // WI-004 D2: an LLC write miss is a write-allocate *fill* (a read of the block); the bit is set only when the dirty
     // line is written back (llc_evict). is_write is used for stats only.
     auto [cows_cache_miss, cows_cache_evicted, miss_not_handled] = m_policy->llc_miss(set, entry, block_idx, false, page);
+    if (m_trace)   // WI-035 (stats only): after the real policy call; a not-handled lookup moves nothing (A-N2) and is retried with its own record
+        trace_rec(clk, page_num, m_loc_core, 0, miss_not_handled ? 3 : cows_cache_miss ? 1 : (!entry->checkIfReady(clk) ? 2 : 0));
     if(is_write && !miss_not_handled) {
         s_lookups_write_alloc++;
     }
@@ -903,6 +928,8 @@ std::tuple<bool, uint32_t, bool> CoWsCache::llc_evict(Addr_t baddr, bool evict_d
     auto& set = m_cache_sets[set_idx];   // WI-004 D1: the real set, not a copy
 
     auto [cows_cache_miss, cows_cache_evicted, miss_not_handled] = m_policy->llc_evict(set, entry, block_idx, evict_dirty, page);
+    if (m_trace)   // WI-035 (stats only)
+        trace_rec(clk, page_num, -1, 1, miss_not_handled ? 3 : cows_cache_miss ? 1 : (!entry->checkIfReady(clk) ? 2 : 0));
     if (m_loc_stats) loc_access(page_num, !cows_cache_miss && !miss_not_handled, clk);   // WI-033 (stats only; write-back stream)
     if(miss_not_handled) {
         s_miss_not_handled++;

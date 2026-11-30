@@ -490,6 +490,14 @@ public:
     bool loc_real_present(uint64_t g);
     void loc_b1(uint64_t g, bool real_present);
     void loc_access(Addr_t page_num, bool real_present, Clk_t clk);
+    // WI-035 Part A (stats only): binary lookup trace (cows_lookup_trace). Header (A-N4) then 16-byte records:
+    // u64 cycle | u32 physical page | i8 core (-1 write-back path) | u8 kind (0 llc_miss, 1 llc_evict, 2 WARMUP_END) | u8 outcome
+    // (0 hit, 1 miss, 2 hit-under-miss, 3 not handled) | u8 pad. Recorded from the start; the marker at the warmup reset.
+    FILE* m_trace = nullptr;
+    std::vector<uint8_t> m_trace_buf;
+    void trace_open(const std::string& path);
+    void trace_rec(Clk_t clk, Addr_t page_num, int core, uint8_t kind, uint8_t outcome);
+    void trace_close();
     void loc_finalize();
     uint64_t s_tracked_pages = 0;         // pages with an entry (= renamed pages when placement != self); whole run
     // WI-015: table-line fetch - one table read brings the whole 64B table line (entries_per_line entries of consecutive pages)
