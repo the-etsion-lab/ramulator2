@@ -519,6 +519,11 @@ public:
     std::unordered_map<uint64_t, uint64_t> m_bank_touch;   // same_bank: next first-touch index per bank
     // called for every request the LLC sends to memory for a miss; may rewrite req.addr (original kept in orig_addr)
     void maybe_redirect(Request& req, bool is_fill);
+    // WI-040 (stats only, default off): tag CoWs data requests with their page pair's rows (own row <-> same_bank source row)
+    bool m_pair_stats = false;
+    bool renamed_pure(const AddrParser& ap) const;                 // the renamed-fraction test of maybe_redirect, no side effects
+    Addr_t source_page_pure(const Line& pl, const AddrParser& ap) const;   // same_bank source page, no side effects; -1 if never assigned
+    void tag_pair(Request& req);                                   // LLC write-backs (own row; pair = source row)
     // bijection on [0, 2^bits): odd multiplies and xorshifts modulo 2^bits (no two pool indices share a row)
     static uint64_t permute(uint64_t x, uint32_t bits) {
         const uint64_t m = (bits >= 64) ? ~0ull : ((1ull << bits) - 1);

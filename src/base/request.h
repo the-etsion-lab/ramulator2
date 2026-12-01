@@ -35,6 +35,9 @@ struct Request {
 
   int type_id = -1;    // An identifier for the type of the request
   int source_id = -1;  // An identifier for where the request is coming from (e.g., which core)
+  int64_t cows_own_row = -1;    // WI-040 (stats only): DRAM row (linear addr >> CoWs row shift) this CoWs data request targets
+  int cows_pair_cls = -1;       // WI-040 (stats only): first-command row class of a tagged request (2 = the bank had another row open)
+  int64_t cows_pair_row = -1;   // WI-040 (stats only): the OTHER row of its page pair (own row <-> same-bank source row); -1 = untagged
   int trace_tag = 0;   // WI-038 (stats only): frontend record type (0 none, 1 I, 2 PW, 3 M(R), 4 M(W), 5 M(WI), 6 core write, 7 other)
 
   int cache_status = CacheStatus::Unknown;  // Whether the request is a hit or miss in the cache (Unknown if not applicable)

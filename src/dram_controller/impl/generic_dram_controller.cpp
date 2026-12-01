@@ -4,6 +4,8 @@
 
 #include "dram_controller/controller.h"
 #include "memory_system/memory_system.h"
+#include "base/cows_pair_stats.h"
+#include <unordered_map>
 #include <cstdio>
 
 namespace Ramulator {
@@ -111,6 +113,9 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
     struct RankHist { Clk_t ref_end = -1; Clk_t act[4] = {-1, -1, -1, -1}; int act_i = 0; Clk_t last_wr = -1; };
     std::map<int, RankHist> m_rank_hist;
     int m_rank_idx = -1, m_cmd_act = -1, m_cmd_rd = -1;
+    int m_pair_row_lvl = -1;                                 // WI-040 (stats only)
+    std::unordered_map<uint64_t, int64_t> m_pair_last_act;  // WI-040: bank key -> row of the bank's last issued ACT
+    uint64_t pair_bank_key(const AddrVec_t& v) const { uint64_t k = 0; for (int l = 0; l < m_pair_row_lvl; l++) k = (k << 12) | (uint64_t)(v[l] & 0xfff); return k; }
     uint64_t s_tw_rank_cause[5] = {0, 0, 0, 0, 0};   // refresh / tFAW / tRRD_S / wtr / other
     // WI-028 (D-49): table-reads-ignore-refresh BOUND (diagnostic only) and the per-rank idle-gap histogram
     bool m_ignore_ref_bound = false;
@@ -258,6 +263,7 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
       m_dram = memory_system->get_ifce<IDRAM>();
       m_bank_addr_idx = m_dram->m_levels("bank");
       m_rank_idx = m_dram->m_levels("rank"); m_cmd_act = m_dram->m_commands("ACT"); m_cmd_rd = m_dram->m_commands("RD");   // WI-022
+      m_pair_row_lvl = m_dram->m_levels("row");   // WI-040
       {   // WI-030 (state only, unconditional; review C1)
         int R = m_dram->get_level_size("rank");
         m_cmd_refab_w30 = m_dram->m_commands("REFab");
@@ -612,6 +618,19 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
         if (req_it->is_stat_updated == false) {
           update_request_stats(req_it);
         }
+        if (cows_pair_stats().on && req_it->command == m_cmd_act) {   // WI-040 (stats only; review P1: decided at the request's own ACT)
+          uint64_t key = pair_bank_key(req_it->addr_vec);
+          if (req_it->cows_pair_row >= 0) {
+            auto& s = cows_pair_stats().slot(req_it->source_id);
+            s[CowsPairStats::COWS_ACT]++;
+            auto it = m_pair_last_act.find(key);
+            if (it != m_pair_last_act.end() && it->second == req_it->cows_pair_row) {
+              s[CowsPairStats::PAIR_ACT]++;
+              if (req_it->cows_pair_cls == 2) s[CowsPairStats::PAIR_ACT_CONF]++;
+            }
+          }
+          m_pair_last_act[key] = req_it->addr_vec[m_pair_row_lvl];
+        }
         m_dram->issue_command(req_it->command, req_it->addr_vec);
         if (m_cows_table) note_rank_cmd(req_it->command, req_it->addr_vec);   // WI-022 (stats only)
         if (req_it->command == m_cmd_refab_w30) {   // WI-030 (unconditional state; review C1)
@@ -745,6 +764,16 @@ class GenericDRAMController final : public IDRAMController, public Implementatio
       if (m_cows_table && req->is_cows_table) {   // WI-019: row-policy outcome of table requests (also counted below)
         int k = is_row_hit(req) ? 0 : (is_row_open(req) ? 2 : 1);
         if (req->type_id == Request::Type::Read) s_table_row_rd[k]++; else s_table_row_wr[k]++;
+      }
+      if (cows_pair_stats().on && (req->type_id == Request::Type::Read || req->type_id == Request::Type::Write)) {   // WI-040 (stats only)
+        int k = is_row_hit(req) ? 0 : (is_row_open(req) ? 1 : 2);
+        auto& s = cows_pair_stats().slot(req->source_id);
+        s[CowsPairStats::ALL_HIT + k]++;
+        if (req->cows_pair_row >= 0) {
+          if (req->cows_own_row != req->addr_vec[m_pair_row_lvl]) throw std::runtime_error("WI-040: tagged own row != addr_vec row (mapping)");
+          s[CowsPairStats::COWS_HIT + k]++;
+          req->cows_pair_cls = k == 1 ? 2 : (k == 0 ? 0 : 1);
+        }
       }
       if (req->type_id == Request::Type::Read)
       {

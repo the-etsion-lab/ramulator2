@@ -418,6 +418,7 @@ void SimpleO3LLC::evict_line(CacheSet_t& set, CacheSet_t::iterator victim_it) {
     }
 
     Request writeback_req(victim_it->addr, Request::Type::Write);
+    if (m_cows_cache != nullptr && m_cows_cache->m_pair_stats) m_cows_cache->tag_pair(writeback_req);   // WI-040 (stats only)
     CoWsCache::TokenPtr tok;
     if (m_cows_cache != nullptr) {   // WI-019: the writeback waits on the entry's (or the C1 update's) table read
       tok = m_cows_cache->take_last_token();

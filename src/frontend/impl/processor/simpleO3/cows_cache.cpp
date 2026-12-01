@@ -285,6 +285,7 @@ void CoWsCache::maybe_redirect(Request& req, bool is_fill) {
     if (it->second.getBlockID(AddrParser::getBlockIdx(req.addr))) {
         s_written_block_misses++;
         core_count(0);
+        if (m_pair_stats) tag_pair(req);   // WI-040 (stats only): own row; pair = the page's source row
         return;   // written block: it lives in the page's own row
     }
     if (m_renamed_fraction < 1.0 &&
@@ -333,12 +334,41 @@ void CoWsCache::maybe_redirect(Request& req, bool is_fill) {
     if (m_used_source_rows.insert(row_id).second) {
         s_distinct_source_rows++;
     }
+    if (m_pair_stats && m_placement == Placement::SAME_BANK) {   // WI-040 (stats only; review P2: cross-check the pure helper)
+        if (source_page_pure(it->second, ap) != src_page) throw std::runtime_error("WI-040: source_page_pure != redirect source");
+        req.cows_own_row = (int64_t)(src_page >> m_row_shift);
+        req.cows_pair_row = (int64_t)(ap.getPageAddr() >> m_row_shift);
+    }
     req.orig_addr = req.addr;
     req.addr = src_page | (req.addr & AddrParser::getDramPageOffsetMask());
     s_redirected_reads++;
     if (is_fill) {
         s_redirected_fills++;
     }
+}
+
+bool CoWsCache::renamed_pure(const AddrParser& ap) const {   // WI-040: exactly the test in maybe_redirect
+    return !(m_renamed_fraction < 1.0 &&
+             (double)(mix64((uint64_t)ap.getPageNum() ^ 0xF4AC7105ull) >> 11) * 0x1.0p-53 >= m_renamed_fraction);
+}
+
+Addr_t CoWsCache::source_page_pure(const Line& pl, const AddrParser& ap) const {   // WI-040: maybe_redirect's SAME_BANK arithmetic, no side effects
+    if (m_placement != Placement::SAME_BANK || pl.bank_touch_order < 0) return (Addr_t)-1;   // source row never assigned -> never accessed
+    uint64_t per_bank_pool = std::min<uint64_t>(m_rows_per_bank, m_source_pool);
+    uint64_t row = permute((uint64_t)pl.bank_touch_order % per_bank_pool, std::countr_zero(m_rows_per_bank));
+    Addr_t row_mask = (Addr_t)(m_rows_per_bank - 1) << m_row_shift;
+    while (in_table_region((ap.getPageAddr() & ~row_mask) | (Addr_t)(row << m_row_shift))) row = permute(row, std::countr_zero(m_rows_per_bank));
+    return (ap.getPageAddr() & ~row_mask) | (Addr_t)(row << m_row_shift);
+}
+
+void CoWsCache::tag_pair(Request& req) {   // WI-040: a request served from the page's own row (written block / write-back)
+    AddrParser ap(req.addr);
+    auto it = m_perfect_cache.find(ap.getPageAddr());
+    if (it == m_perfect_cache.end() || !renamed_pure(ap)) return;
+    Addr_t s = source_page_pure(it->second, ap);
+    if (s == (Addr_t)-1) return;
+    req.cows_own_row = (int64_t)(ap.getPageAddr() >> m_row_shift);
+    req.cows_pair_row = (int64_t)(s >> m_row_shift);
 }
 
 void CoWsCache::fetch_line_siblings(Addr_t page_num, Clk_t ready_clk, bool on_evict) {

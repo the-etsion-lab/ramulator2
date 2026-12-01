@@ -8,6 +8,7 @@
 #include "memory_system/memory_system.h"
 #include "dram/dram.h"
 #include "addr_mapper/addr_mapper.h"
+#include "base/cows_pair_stats.h"
 
 
 namespace Ramulator {
@@ -304,6 +305,10 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
           std::string tp = param<std::string>("cows_lookup_trace").desc("WI-035: binary CoWs lookup trace file (empty = off)").default_val("");
           if (!tp.empty()) { m_cows_cache->trace_open(tp); std::cerr << "# CoWs lookup trace: " << tp << std::endl; }
         }
+        if (param<bool>("cows_pair_stats").desc("WI-040: count row pair conflicts of CoWs page pairs (stats only)").default_val(false)) {
+          m_cows_cache->m_pair_stats = true; cows_pair_stats().on = true;
+          std::cerr << "# WI-040: CoWs pair-conflict stats on" << std::endl;
+        }
         if (param<bool>("cows_miss_locality_stats").desc("WI-033: CoWs-miss spatial locality stats (shadow caches; stats only)").default_val(false)) {
           m_cows_cache->m_loc_stats = true;
           const char* wn[] = {"p1", "pm1", "pm2", "al4", "al8"};
@@ -464,6 +469,13 @@ class SimpleO3 final : public IFrontEnd, public Implementation {
       if(m_cows_cache != nullptr) {
         if (m_cows_cache->m_loc_stats) m_cows_cache->loc_finalize();   // WI-033
         m_cows_cache->trace_close();   // WI-035
+        if (cows_pair_stats().on) {   // WI-040: whole-run totals (from cycle 0, all slots) as comment lines; per-interval rows in core<N>_pair_interval
+          static const char* nm[] = {"all_hit", "all_conf", "all_miss", "cows_hit", "cows_conf", "cows_miss", "cows_act", "pair_act", "pair_act_conf"};
+          for (int k = 0; k < CowsPairStats::N; k++) {
+            uint64_t t = 0; for (auto& s : cows_pair_stats().slots) t += s[k];
+            printf("# WI-040 pair_%s_total: %lu\n", nm[k], (unsigned long)t);
+          }
+        }
         m_cows_cache->fini();
       }
       m_llc->fini();

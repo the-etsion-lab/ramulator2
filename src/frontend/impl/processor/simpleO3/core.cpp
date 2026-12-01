@@ -9,6 +9,7 @@
 #include "base/utils.h"
 #include "frontend/impl/processor/simpleO3/core.h"
 #include "frontend/impl/processor/simpleO3/llc.h"
+#include "base/cows_pair_stats.h"
 
 namespace Ramulator {
 
@@ -214,6 +215,11 @@ void SimpleO3Core::tick() {
         if ((size_t)m_id < cc->m_core_fill_kind.size()) k = cc->m_core_fill_kind[m_id];
         s_stats_cows_interval.push_back({(uint64_t)m_clk, k[0], k[1], k[2]});
       }
+      if (cows_pair_stats().on) {   // WI-040 (stats only): sampled with the IPC samples
+        std::vector<uint64_t> r{(uint64_t)m_clk};
+        for (int s : {m_id, -1}) { auto& a = cows_pair_stats().slot(s); r.insert(r.end(), a.begin(), a.end()); }
+        s_stats_pair_interval.push_back(r);
+      }
       if(m_id == 0) {
         printf("# Core %d: Retired %lu instructions at cycle %lu (%.2f IPC for the last %lu instructions)\n",
                m_id, (unsigned long)s_insts_retired, (unsigned long)m_clk, 1.0f*insts/cycle, (unsigned long)insts);
@@ -329,6 +335,12 @@ void SimpleO3Core::fini() {
     std::ofstream of(fmt::format("core{}_cows_interval", m_id));
     of << "# CoWs LLC read-miss fills of this core, cumulative from the start: cycle written redirected not_renamed" << std::endl;
     for (const auto& r : s_stats_cows_interval) of << r[0] << "\t" << r[1] << "\t" << r[2] << "\t" << r[3] << std::endl;
+  }
+  if (!s_stats_pair_interval.empty()) {   // WI-040
+    std::ofstream of(fmt::format("core{}_pair_interval", m_id));
+    of << "# WI-040 cumulative from cycle 0: cycle, then for this core and for the global slot (source -1): all_hit all_conf all_miss cows_hit cows_conf"
+          " cows_miss cows_act pair_act pair_act_conf" << std::endl;
+    for (const auto& r : s_stats_pair_interval) { for (size_t i = 0; i < r.size(); i++) of << (i ? "\t" : "") << r[i]; of << std::endl; }
   }
 }
 
